@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Multi Geocode with Leaflet + PapaParse + Select Address</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<style>
+body { font-family: sans-serif; padding: 10px; }
+table { border-collapse: collapse; width: 100%; margin-top: 10px; }
+td, th { border: 1px solid #ccc; padding: 4px; font-size: 13px; }
+#map { height: 500px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<h2>Multi Geocode Tester (Factory + Address) with Address Selection</h2>
+
+<div>
+  <label>Longdo Key: <input id="longdoKey"></label><br>
+  <label>Google Key: <input id="googleKey"></label><br>
+  <label>PinPoint Key: <input id="pinpointKey"></label><br>
+  <label>PinPoint Referer: <input id="pinpointReferer" value="http://localhost"></label><br>
+  <label><input type="checkbox" id="includeFactory" checked> Include factory name in query</label><br><br>
+  <input type="file" id="fileInput" accept=".csv"><br><br>
+  <button id="startBtn">Start Geocoding</button>
+</div>
+
+<label>Select Address to Display: </label>
+<select id="addressSelect"><option value="">-- Select --</option></select>
+
+<div id="map"></div>
+
+<table>
+<thead>
+<tr><th>#</th><th>Factory</th><th>Address</th><th>Longdo</th><th>Google</th><th>PinPoint</th></tr>
+</thead>
+<tbody id="results"></tbody>
+</table>
+
+<script>
+// ---------------- MAP ----------------
+const map = L.map('map').setView([13.7563, 100.5018], 11);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+const legend = L.control({position: 'topright'});
+
+legend.onAdd = function () {
+    const div = L.DomUtil.create('div', 'info legend');
+    div.style.background = 'white';
+    div.style.padding = '8px';
+    div.style.borderRadius = '5px';
+    div.style.boxShadow = '0 0 5px rgba(0,0,0,0.3)';
+
+    const labels = [
+        {color: 'red', text: 'Longdo'},
+        {color: 'blue', text: 'Google'},
+        {color: 'orange', text: 'Pinpoint'}
+    ];
+
+    labels.forEach(l => {
+        const span = `<span style="display:inline-block;width:16px;height:16px;background:${l.color};margin-right:6px;border:1px solid #000;"></span>`;
+        div.innerHTML += span + l.text + '<br>';
+    });
+
+    return div;
+};
+
+legend.addTo(map);
+
+const icons = {
+  longdo: L.icon({iconUrl:'https://maps.google.com/mapfiles/ms/icons/red-dot.png'}),
+  google: L.icon({iconUrl:'https://maps.google.com/mapfiles/ms/icons/blue-dot.png'}),
+  pinpoint: L.icon({iconUrl:'https://maps.google.com/mapfiles/ms/icons/orange-dot.png'})
+};
+
+// ---------------- CSV PARSE ----------------
+let data = [];
+document.getElementById("fileInput").addEventListener("change", function(e){
+  const file = e.target.files[0];
+  if(!file) return;
+  Papa.parse(file, {
+    header: true,
+    skipEmptyLines: true,
+    complete: function(results){
+      data = results.data;
+      alert(`CSV loaded: ${data.length} entries`);
+      populateAddressDropdown();
+    }
+  });
+});
+
+// Store markers per address index
+const markersPerAddress = {};
+
+// Populate the select box with address list
+function populateAddressDropdown(){
+  const sel = $('#addressSelect');
+  sel.html('<option value="">-- Select --</option>');
+  data.forEach((row,i)=>{
+    sel.append(`<option value="${i}">${row.Factory} - ${row.Address}</option>`);
+  });
+}
+
+// ---------------- GEOCODING ----------------
+$('#startBtn').on('click', async function(){
+  const longdoKey = $('#longdoKey').val().trim();
+  const googleKey = $('#googleKey').val().trim();
+  const pinpointKey = $('#pinpointKey').val().trim();
+  const pinpointReferer = $('#pinpointReferer').val().trim();
+  const includeFactory = $('#includeFactory').prop('checked');
+
+  if(!data.length){ alert("Please load CSV first."); return; }
+
+  const resultsEl = $('#results'); resultsEl.html("");
+  map.eachLayer(l => { if(l instanceof L.Marker) map.removeLayer(l); });
+
+  for(let i=0;i<data.length;i++){
+    const rowData = data[i];
+    const query = includeFactory ? `${rowData.Factory} ${rowData.Address}` : rowData.Address;
+    const row = $('<tr></tr>');
+    row.append(`<td>${i+1}</td><td>${rowData.Factory}</td><td>${rowData.Address}</td>`);
+
+    // --- Longdo ---
+    let lText = "-";
+    try {
+      const res = await fetch(`https://search.longdo.com/addresslookup/api/addr/geocoding?text=${encodeURIComponent(query)}&key=${encodeURIComponent(longdoKey)}`);
+      const j = await res.json();
+      if(j?.data?.length){
+        const {lat, lon} = j.data[0].point[0];
+        lText = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+        markersPerAddress[i] = markersPerAddress[i] || {};
+        markersPerAddress[i].longdo = L.marker([lat,lon], {icon: icons.longdo}).bindPopup(`Longdo<br>${query}`);
+      }
+    }catch(e){ console.log("Longdo error",e); }
+    row.append(`<td>${lText}</td>`);
+
+    // --- Google ---
+    let gText = "-";
+    try {
+      const res = await fetch(`https://maps.googleapis.com/maps/api/geocode/json?address=${encodeURIComponent(query)}&key=${encodeURIComponent(googleKey)}`);
+      const j = await res.json();
+      if(j?.results?.length){
+        const {lat, lng} = j.results[0].geometry.location;
+        gText = `${lat.toFixed(6)}, ${lng.toFixed(6)}`;
+        markersPerAddress[i] = markersPerAddress[i] || {};
+        markersPerAddress[i].google = L.marker([lat,lng], {icon: icons.google}).bindPopup(`Google<br>${query}`);
+      }
+    }catch(e){ console.log("Google error",e); }
+    row.append(`<td>${gText}</td>`);
+
+    // --- PinPoint ---
+    let pText = "-";
+    try {
+      const auto = await $.ajax({
+        url: "https://pin-point.co/g/search/autocomplete",
+        method: "POST",
+        data: { keyword: query, key: pinpointKey, maxResult: 1 },
+        headers: { Referer: pinpointReferer },
+        dataType: "json"
+      });
+      if(auto.data?.length){
+        const firstID = auto.data[0].LocationID;
+        const formattedAddress = auto.data[0].FormattedAddress;
+        const detail = await $.ajax({
+          url: "https://pin-point.co/g/search/details",
+          method: "POST",
+          data: { locationid: firstID, key: pinpointKey },
+          headers: { Referer: pinpointReferer },
+          dataType: "json"
+        });
+        if(detail.data?.LAT_LON){
+          const [lat,lon] = detail.data.LAT_LON.split(',').map(Number);
+          pText = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+          markersPerAddress[i] = markersPerAddress[i] || {};
+          markersPerAddress[i].pinpoint = L.marker([lat,lon], {icon: icons.pinpoint}).bindPopup(`PinPoint<br>${formattedAddress}`);
+        }
+      }
+    }catch(e){ console.log("PinPoint error",e); }
+    row.append(`<td>${pText}</td>`);
+
+    resultsEl.append(row);
+  }
+});
+
+// ---------------- SELECT ADDRESS ----------------
+$('#addressSelect').on('change', function(){
+  const idx = $(this).val();
+  map.eachLayer(l => { if(l instanceof L.Marker) map.removeLayer(l); });
+  if(idx === "") return;
+  const markers = markersPerAddress[idx];
+  if(!markers) return;
+
+  const group = L.featureGroup(Object.values(markers).filter(m => m)); // only existing markers
+  group.addTo(map);
+  map.fitBounds(group.getBounds().pad(0.3)); // zoom/pan to include all markers for this address
+});
+
+</script>
+</body>
+</html>
